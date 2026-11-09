@@ -40,8 +40,8 @@ CONDITIONS = {
     "Stroke": "Stroke",
 }
 
-COL_NOW = "Likely to have it today"
-COL_FUTURE = "Chance of developing it in 10 years"
+COL_NOW = "Chance you have it today"
+COL_FUTURE = "If you don't have it yet: chance of developing it in 10 years"
 
 # Factor name in B_RR.csv -> what the person sees
 DISPLAY = {
@@ -89,6 +89,62 @@ def bmi_to_category(bmi):
     if bmi < 35:
         return "Obese I"
     return "Obese II+"
+
+    # BMI scale shown on the first screen: (label, lower, upper, colour, % of US adults)
+# Shares from NHANES 2017-2018 (NCHS Health E-Stats 2020); Obese I/II split approximated
+BMI_BANDS = [
+    ("Underweight", 15.0, 18.5, "#9ecae1", 1.6),
+    ("Normal",      18.5, 25.0, "#74c476", 25.3),
+    ("Overweight",  25.0, 30.0, "#fed976", 30.7),
+    ("Obese I",     30.0, 35.0, "#fd8d3c", 21.0),
+    ("Obese II",    35.0, 40.0, "#e6550d", 12.2),
+    ("Obese III",   40.0, 45.0, "#a63603", 9.2),
+]
+
+
+def bmi_band(bmi):
+    # Name of the BMI band, with obesity split into I, II and III for display
+    for label, lo, hi, _, _ in BMI_BANDS:
+        if bmi < hi:
+            return label
+    return "Obese III"
+
+
+def bmi_percentile(bmi):
+    # Share of US adults with a lower BMI, interpolating inside each band
+    below = 0.0
+    for _, lo, hi, _, share in BMI_BANDS:
+        if bmi >= hi and hi != 45.0:
+            below += share
+            continue
+        top = 60.0 if hi == 45.0 else hi
+        frac = (min(bmi, top) - lo) / (top - lo)
+        return max(1.0, min(99.0, below + share * max(0.0, frac)))
+    return 99.0
+
+
+def bmi_scale(bmi):
+    # Coloured BMI scale with a dot where the person sits
+    fig = go.Figure()
+    for label, lo, hi, colour, share in BMI_BANDS:
+        fig.add_shape(type="rect", x0=lo, x1=hi, y0=0, y1=1, layer="below",
+                      fillcolor=colour, line=dict(color="white", width=2))
+        fig.add_annotation(x=(lo + hi) / 2, y=-0.35, text=f"<b>{label}</b>",
+                           showarrow=False, font=dict(size=11))
+        fig.add_annotation(x=(lo + hi) / 2, y=-0.8, text=f"{share:.0f}% of adults",
+                           showarrow=False, font=dict(size=10, color="grey"))
+    x = min(max(bmi, 15.3), 44.7)
+    fig.add_trace(go.Scatter(
+        x=[x], y=[0.5], mode="markers+text", text=[f"You: {bmi:.1f}"],
+        textposition="top center", textfont=dict(size=13, color="black"),
+        marker=dict(size=20, color="black", line=dict(color="white", width=3)),
+        hoverinfo="skip"))
+    fig.update_xaxes(range=[15, 45], tickvals=[18.5, 25, 30, 35, 40],
+                     showgrid=False, zeroline=False, side="top", fixedrange=True)
+    fig.update_yaxes(range=[-1.1, 1.8], visible=False, fixedrange=True)
+    fig.update_layout(height=200, showlegend=False, plot_bgcolor="white",
+                      margin=dict(t=30, b=0, l=10, r=10))
+    return fig
 
 
 def activity_to_category(minutes_per_week):
@@ -193,9 +249,8 @@ def goto(n):
 def build_profile(a):
     """Raw answers -> the dict the Stage 2 engine expects.
 
-    Keys are the Factor names from B_RR.csv. Anything left as None is
-    dropped, falls to the reference category, and is reported on screen
-    as treated as average.
+    Keys are the Factor names from B_RR.csv. Optional answers are pre-filled
+    with the most common category, so None only appears if a value is missing.
     """
     bmi = bmi_from_height_weight(a.get("height_cm"), a.get("weight_kg"))
 
@@ -291,7 +346,91 @@ def build_slices(breakdown, cutoff=0.03):
 
     return labels, values, hovers, protective
 
+# ---------------------------------------------------- improvable factors
+# Factors a person can change: category to aim for, how to show their value,
+# what to compare it with, and what the change means in words
 
+
+IMPROVABLE = {
+    "BMI": dict(
+        target="Normal",
+        yours=lambda a, bmi: f"BMI {bmi:.1f}",
+        ref=lambda a: ("Average US adult",
+                       "BMI 29.1" if a.get("sex") == "Male" else "BMI 29.6"),
+        goal="getting into the healthy weight range (BMI 18.5 to 24.9)"),
+    "Smoking": dict(
+        target="Former",
+        yours=lambda a, bmi: "Smoker",
+        ref=lambda a: ("Most US adults", "Non smoker"),
+        goal="quitting smoking"),
+    "Physical activity": dict(
+        target="Moderate",
+        yours=lambda a, bmi: f"{a.get('activity_min', 0)} min/week",
+        ref=lambda a: ("Recommended", "150 min/week"),
+        goal="reaching 150 minutes of exercise a week"),
+    "Sleep": dict(
+        target="Normal",
+        yours=lambda a, bmi: f"{a.get('sleep_hours', 0):g} h/night",
+        ref=lambda a: ("Most US adults", "7 to 8 h/night"),
+        goal="sleeping 7 to 8 hours a night"),
+    "Alcohol consumption": dict(
+        target="Moderate",
+        yours=lambda a, bmi: f"{a.get('drinks_week', 0)} drinks/week",
+        ref=lambda a: ("Recommended limit",
+                       "14/week" if a.get("sex") == "Male" else "7/week"),
+        goal="cutting down to the recommended limit"),
+    "Diet": dict(
+        target="None/rarely",
+        yours=lambda a, bmi: f"{a.get('ssb_day', 0)} a day",
+        ref=lambda a: ("Most US adults", "1 or fewer a day"),
+        goal="cutting out sugary drinks"),
+    "Sodium intake": dict(
+        target="Low",
+        yours=lambda a, bmi: {"Moderate": "Somewhat salty",
+                              "High": "Very salty"}.get(a.get("salt"), ""),
+        ref=lambda a: ("Recommended", "Not very salty"),
+        goal="eating less salt"),
+    "Working hours": dict(
+        target="Standard",
+        yours=lambda a, bmi: f"{a.get('work_hours', 0)} h/week",
+        ref=lambda a: ("Standard week", "40 h"),
+        goal="working closer to a standard 40 hour week"),
+    "Social isolation": dict(
+        target="No",
+        yours=lambda a, bmi: "Often lonely",
+        ref=lambda a: ("Most US adults (90%)", "Not lonely"),
+        goal="spending more time with other people"),
+    "Cannabis consumption": dict(
+        target="No/rare",
+        yours=lambda a, bmi: "Daily",
+        ref=lambda a: ("Most US adults", "Rarely or never"),
+        goal="cutting down on cannabis"),
+    "Depression": dict(
+        target="No",
+        yours=lambda a, bmi: "Often feeling down",
+        ref=lambda a: ("Most US adults (87%)", "No"),
+        goal="getting support for low mood from a doctor"),
+}
+
+
+def top_improvable(condition, d, engine):
+    # Biggest risk factor the person can change, and their risk if they did
+    best = None
+    for factor, rr_now in d["breakdown"].items():
+        info = IMPROVABLE.get(factor)
+        if info is None or rr_now <= 1.001:
+            continue
+        rr_goal = engine.factor_rr(condition, factor, info["target"]) if engine else 1.0
+        if rr_goal >= rr_now:
+            continue
+        if best is None or rr_now / rr_goal > best[1] / best[2]:
+            best = (factor, rr_now, rr_goal)
+    if best is None:
+        return None
+    factor, rr_now, rr_goal = best
+    new_R = d["R"] / rr_now * rr_goal
+    new_risk = min(0.90, 1 - (1 - d["p0"]) ** new_R)
+    return factor, new_risk
 # ------------------------------------------------------------- model calls
 # PLUG IN. Both fall back to stubs so the app runs before they exist.
 
@@ -397,10 +536,14 @@ def screen_about():
         a["height_cm"] = c1.number_input("Height (cm)", 120, 220, 165, key="cm")
         a["weight_kg"] = c2.number_input("Weight (kg)", 35, 200, 70, key="kg")
 
+        # Show the BMI on a scale against the US adult population
     bmi = bmi_from_height_weight(a.get("height_cm"), a.get("weight_kg"))
     if bmi:
-        st.caption(f"That's a BMI of {bmi:.1f}")
-
+        st.markdown(f"Your BMI is **{bmi:.1f}**, which is **{bmi_band(bmi)}**. "
+                    f"That is higher than about **{bmi_percentile(bmi):.0f}%** "
+                    f"of US adults.")
+        st.plotly_chart(bmi_scale(bmi), use_container_width=True,
+                        config={"displayModeBar": False})
 
 def screen_health():
     st.subheader("Your health so far")
@@ -464,46 +607,47 @@ def screen_daily():
 
 
 def screen_optional():
+    # Optional questions, pre-filled with the most common answer in the US adult population
     st.subheader("A few more questions")
-    st.caption("All optional. Anything you skip is treated as average, and we "
-               "will tell you which ones those were.")
+    st.caption("We have filled in a typical value for each one. Use + and − "
+               "or pick another option to change anything that doesn't fit you.")
     a = st.session_state.a
 
     with st.expander("Sleep", expanded=True):
         a["sleep_hours"] = st.number_input("Hours of sleep on a typical night",
-                                           0.0, 12.0, None, step=0.5, key="slp")
+                                           0.0, 12.0, 7.0, step=0.5, key="slp")
         a["sleep_apnea"] = st.radio("Ever been told you have sleep apnea?",
-                                    ["No", "Yes"], index=None, horizontal=True, key="osa")
+                                    ["No", "Yes"], index=0, horizontal=True, key="osa")
 
-    with st.expander("Food and drink"):
+    with st.expander("Food and drink", expanded=True):
         a["drinks_week"] = st.number_input("Alcoholic drinks in a typical week",
-                                           0, 40, 0, key="alc")
+                                           0, 40, 2, step=1, key="alc")
         a["binge"] = st.radio(
             "In the last month, did you ever have 5 or more drinks "
             "(4 for women) in one sitting?", ["No", "Yes"],
             horizontal=True, key="binge_w")
         a["ssb_day"] = st.number_input(
-            "Sugary drinks per day (soda, juice, energy drinks)", 0, 6, None,
-            key="ssb")
-        a["coffee_day"] = st.number_input("Cups of coffee per day", 0, 8, None,
-                                          key="cof")
+            "Sugary drinks per day (soda, juice, energy drinks)", 0, 6, 1,
+            step=1, key="ssb")
+        a["coffee_day"] = st.number_input("Cups of coffee per day", 0, 8, 1,
+                                          step=1, key="cof")
         a["salt"] = st.radio("How salty is your food, usually?",
                              ["Low", "Moderate", "High"],
                              format_func=lambda x: {"Low": "Not very",
                                                     "Moderate": "Somewhat",
                                                     "High": "Very"}[x],
-                             index=None, horizontal=True, key="salt_w")
+                             index=1, horizontal=True, key="salt_w")
 
-    with st.expander("Work and mood"):
+    with st.expander("Work and mood", expanded=True):
         a["depression"] = st.radio(
             "Over the last two weeks, have you often felt down, depressed "
-            "or hopeless?", ["No", "Yes"], index=None, horizontal=True, key="dep")
+            "or hopeless?", ["No", "Yes"], index=0, horizontal=True, key="dep")
         a["shift_work"] = st.radio("Do you work nights or rotating shifts?",
-                                   ["No", "Yes"], index=None, horizontal=True, key="shift")
+                                   ["No", "Yes"], index=0, horizontal=True, key="shift")
         a["work_hours"] = st.number_input("Hours you usually work per week",
-                                          0, 90, None, key="wh")
+                                          0, 90, 40, step=1, key="wh")
         a["isolation"] = st.radio("Do you often feel isolated or lonely?",
-                                  ["No", "Yes"], index=None, horizontal=True, key="iso")
+                                  ["No", "Yes"], index=0, horizontal=True, key="iso")
         a["cannabis"] = st.radio("Do you use cannabis daily or near daily?",
                                  ["No/rare", "Yes"], horizontal=True, key="thc")
         a["fin_strain"] = st.select_slider(
@@ -522,8 +666,20 @@ def screen_results():
         st.error(f"DEMO NUMBERS. {err}")
 
     st.subheader("Your results")
+    # Explain why the two columns answer different questions
     st.caption("These two numbers answer different questions. Neither is a "
                "diagnosis.")
+    with st.expander("How to read these two numbers"):
+        st.markdown(
+            "**Chance you have it today** is the probability that you already "
+            "have the condition, even if nobody has told you. It counts everyone "
+            "who has developed it at any point in their life up to now.\n\n"
+            "**Chance of developing it in 10 years** is the probability of getting "
+            "it over the next ten years, assuming you don't have it yet. It only "
+            "counts new cases.\n\n"
+            "So the 10-year number is not *today plus what comes next*, it is only "
+            "*what comes next*. Your total chance of having the condition in ten "
+            "years combines both numbers, and is always higher than today's.")
 
     header = st.columns([1.4, 1, 1])
     header[1].caption(COL_NOW)
@@ -577,6 +733,22 @@ def screen_results():
         else:
             st.write("Nothing in your answers is pushing your risk above the "
                      "starting point for someone your age and background.")
+        
+# Highlight the biggest factor the person can change, with average vs yours
+        tip = top_improvable(key, d, load_engine()[0]) if labels else None
+        if tip:
+            factor, new_risk = tip
+            info = IMPROVABLE[factor]
+            name = DISPLAY.get(factor, factor)
+            st.markdown(f"#### The biggest thing you can change: {name.lower()}")
+            if labels[0] not in (name, "Everything else"):
+                st.caption(f"{labels[0]} adds more to your risk, but it is not "
+                           f"something you can change.")
+            ref_label, ref_value = info["ref"](a)
+            m = st.columns(2)
+            m[0].metric("Yours", info["yours"](a, bmi))
+            m[1].metric(ref_label, ref_value)
+            st.caption(f"You can lower your risk by {info['goal']}.")
 
         if protective:
             names = ", ".join(DISPLAY.get(f, f).lower() for f in protective)
