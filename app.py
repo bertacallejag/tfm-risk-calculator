@@ -90,7 +90,7 @@ def bmi_to_category(bmi):
         return "Obese I"
     return "Obese II+"
 
-    # BMI scale shown on the first screen: (label, lower, upper, colour, % of US adults)
+    # BMI scale shown on the first screen: (label, lower, upper, color, % of US adults)
 # Shares from NHANES 2017-2018 (NCHS Health E-Stats 2020); Obese I/II split approximated
 BMI_BANDS = [
     ("Underweight", 15.0, 18.5, "#9ecae1", 1.6),
@@ -124,11 +124,11 @@ def bmi_percentile(bmi):
 
 
 def bmi_scale(bmi):
-    # Coloured BMI scale with a dot where the person sits
+    # Colored BMI scale with a dot where the person sits
     fig = go.Figure()
-    for label, lo, hi, colour, share in BMI_BANDS:
+    for label, lo, hi, color, share in BMI_BANDS:
         fig.add_shape(type="rect", x0=lo, x1=hi, y0=0, y1=1, layer="below",
-                      fillcolor=colour, line=dict(color="white", width=2))
+                      fillcolor=color, line=dict(color="white", width=2))
         fig.add_annotation(x=(lo + hi) / 2, y=-0.35, text=f"<b>{label}</b>",
                            showarrow=False, font=dict(size=11))
         fig.add_annotation(x=(lo + hi) / 2, y=-0.8, text=f"{share:.0f}% of adults",
@@ -413,6 +413,10 @@ IMPROVABLE = {
 }
 
 
+# Factors a person cannot change
+UNCHANGEABLE = {"Family history", "Education", "Pregnancy complications"}
+
+
 def top_improvable(condition, d, engine):
     # Biggest risk factor the person can change, and their risk if they did
     best = None
@@ -521,7 +525,7 @@ def screen_about():
                                COUNTIES, index=COUNTIES.index("Los Angeles"),
                                key="county_w")
 
-    units = st.radio("Units", ["Feet, inches and pounds", "Centimetres and kilos"],
+    units = st.radio("Units", ["Feet, inches and pounds", "Centimeters and kilos"],
                      horizontal=True, key="units")
 
     if units == "Feet, inches and pounds":
@@ -741,9 +745,17 @@ def screen_results():
             info = IMPROVABLE[factor]
             name = DISPLAY.get(factor, factor)
             st.markdown(f"#### The biggest thing you can change: {name.lower()}")
-            if labels[0] not in (name, "Everything else"):
-                st.caption(f"{labels[0]} adds more to your risk, but it is not "
-                           f"something you can change.")
+            # Explain why the top slice is not the one highlighted
+            top = labels[0]
+            top_factor = next((f for f, n in DISPLAY.items() if n == top), None)
+            if top not in (name, "Everything else") and top_factor:
+                if top_factor in UNCHANGEABLE:
+                    st.caption(f"{top} adds more to your risk, but it is not "
+                               f"something you can change.")
+                elif top_factor in IMPROVABLE:
+                    st.caption(f"{top} adds more to your risk, and "
+                               f"{IMPROVABLE[top_factor]['goal']} would also help, "
+                               f"but {info['goal']} would lower your risk more.")
             ref_label, ref_value = info["ref"](a)
             m = st.columns(2)
             m[0].metric("Yours", info["yours"](a, bmi))
@@ -752,7 +764,7 @@ def screen_results():
 
         if protective:
             names = ", ".join(DISPLAY.get(f, f).lower() for f in protective)
-            st.success(f"Working in your favour: {names}")
+            st.success(f"Working in your favor: {names}")
 
         skipped = [DISPLAY[f] for f in DISPLAY if f not in profile
                    and not (f == "Pregnancy complications" and a.get("sex") != "Female")]
