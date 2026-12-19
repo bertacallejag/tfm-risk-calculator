@@ -340,8 +340,8 @@ def build_slices(breakdown, cutoff=0.03):
     if small:
         labels.append("Everything else")
         values.append(sum(small.values()))
-        inner = "<br>".join(f"{k} &mdash; {v:.0%}" for k, v in small.items())
-        hovers.append(f"<b>Everything else</b> &mdash; {sum(small.values()):.0%}"
+        inner = "<br>".join(f"{k}: {v:.0%}" for k, v in small.items())
+        hovers.append(f"<b>Everything else</b>: {sum(small.values()):.0%}"
                       f"<br><br>{inner}")
 
     return labels, values, hovers, protective
